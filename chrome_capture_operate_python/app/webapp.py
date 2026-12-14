@@ -1941,6 +1941,15 @@ def create_app(tray_on_change=None, tray_notify=None):
             return JSONResponse({"error": err}, status_code=404)
         return {"ok": True, "task": task}
 
+    @app.post("/api/schedules/{sid}/run")
+    async def schedules_run_now(sid: str):
+        """人工手动执行一次（页面「执行」按钮：上次执行失败时才显示）。"""
+        ok, err = scheduler.run_now(sid)
+        if not ok:
+            return JSONResponse({"error": err},
+                                status_code=400 if "正在执行" in err else 404)
+        return {"ok": True}
+
     @app.get("/api/schedules/{sid}/logs")
     async def schedules_logs(sid: str, date: str = Query("")):
         """某任务的执行日志列表（date=YYYY-MM-DD 可选过滤）。"""

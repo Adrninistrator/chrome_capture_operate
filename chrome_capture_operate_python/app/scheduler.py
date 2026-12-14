@@ -25,6 +25,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -474,9 +475,74 @@ class Scheduler:
                 t["running"] = tid in self._running
                 t["next_run"] = (_fmt(next_run(t, now))
                                  if t.get("enabled") else "")
-                t.update(self._results.get(tid) or {})
+                res = self._results.get(tid) or {}
+                if not res:
+                    res = self._result_from_log(t)
+                t.update(res)
             out.append(t)
         return out
+
+    def _result_from_log(self, task):
+        """内存里没有执行结果时（服务重启后），从最新一次执行日志末尾解析 exit 码。
+
+        说明：需求「上次执行失败时在页面显示执行按钮」需要在重启后依然生效，
+        而 _results 只在内存里，所以这里用一个轻量兜底。
+        """
+        try:
+            script = str(task.get("script_path") or "")
+            subdir = os.path.basename(os.path.dirname(os.path.abspath(script)))
+            root = os.path.join(self.log_root, subdir)
+            if not os.path.isdir(root):
+                return {}
+            newest, newest_mtime = "", 0.0
+            for dirpath, _dirs, names in os.walk(root):
+                for n in names:
+                    if not n.endswith(".log"):
+                        continue
+                    p = os.path.join(dirpath, n)
+                    try:
+                        mtime = os.path.getmtime(p)
+                    except OSError:
+                        continue
+                    if mtime > newest_mtime:
+                        newest, newest_mtime = p, mtime
+            if not newest:
+                return {}
+            with open(newest, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - 4096))
+                tail = f.read().decode("utf-8", "replace")
+            last = None
+            for last in re.finditer(r"\[结束: [^\]]+\] \[exit=(-?\d+)\]", tail):
+                pass
+            if last is None:
+                return {}
+            code = int(last.group(1))
+            return {
+                "last_run": _fmt(datetime.fromtimestamp(newest_mtime)),
+                "last_result": "success" if code == 0 else "failed",
+            }
+        except Exception:
+            return {}
+
+    def run_now(self, tid):
+        """人工手动触发一次（页面「执行」按钮）。返回 (ok, err)。
+
+        只对已存在的任务生效；正在执行时拒绝，避免同一任务重叠执行。
+        """
+        with self._lock:
+            task = self.tasks.get(tid)
+            if not task:
+                return False, "任务不存在"
+            if tid in self._running:
+                return False, "该任务正在执行中，请稍后再试"
+            self._running.add(tid)
+            snap = dict(task)
+        log.info("定时任务人工触发: %s 脚本=%s", snap.get("name") or tid,
+                 snap.get("script_path"))
+        asyncio.create_task(self._fire_wrapped(tid, snap, datetime.now()))
+        return True, ""
 
     def add(self, script_path, schedule, log_retention_days=None):
         err = validate_schedule(schedule)

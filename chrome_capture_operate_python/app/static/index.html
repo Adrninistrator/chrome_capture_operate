@@ -3121,6 +3121,28 @@ async function loadSchedules() {
     ed.onclick = () => showSchedForm(t);
     const lg = mk('查看执行日志', '弹出新页面查看该任务的执行日志记录（支持按日期筛选）');
     lg.onclick = () => showSchedLogs(t);
+    /* 上次执行失败（failed/timeout/error）时给一个「执行」按钮，人工补跑一次；
+       执行成功后 last_result 变为 success，按钮自动消失；执行中不显示（有「执行中」徽标） */
+    const FAILED_RESULTS = ['failed', 'timeout', 'error'];
+    let runNow = null;
+    if (!t.running && FAILED_RESULTS.indexOf(t.last_result) >= 0) {
+      runNow = mk('执行', '上次执行未成功，点击立即手动执行一次（执行成功后该按钮自动消失）');
+      runNow.style.color = '#b3392e';
+      runNow.style.fontWeight = '700';
+      runNow.onclick = async () => {
+        runNow.disabled = true;
+        runNow.textContent = '触发中…';
+        const res = await api(`/api/schedules/${t.id}/run`, {method: 'POST'});
+        if (res.error) {
+          toastMsg(res.error, 'err');
+          runNow.disabled = false;
+          runNow.textContent = '执行';
+          return;
+        }
+        toastMsg('已触发执行，可在「查看执行日志」中查看进度', 'ok');
+        setTimeout(loadSchedules, 1200);   // 刷新出「执行中」徽标
+      };
+    }
     const del = mk('删除', '删除该定时任务（不删除对应的Python脚本）');
     del.onclick = async () => {
       if (!del.dataset.armed) { armConfirm(del, '再次点击确认删除', 4); return; }
@@ -3130,6 +3152,7 @@ async function loadSchedules() {
       toastMsg('已删除定时任务（Python脚本未删除）', 'ok');
       loadSchedules();
     };
+    if (runNow) td.append(runNow);   // 上次失败的「执行」按钮放最前，便于人工补跑
     td.append(pr, ed, lg, del);
     tbody.appendChild(tr);
   });
